@@ -23,9 +23,9 @@ the GPU-accelerated UI framework behind Zed - no Electron, no browser, no web ru
 
 ## Demo
 
-[![Watch the demo](docs/demo-preview.png)](docs/demo.mp4)
+![throughline demo](docs/demo.gif)
 
-▶ **[Watch the MP4 demo](docs/demo.mp4)** - a real run of the CLI against the bundled Claude Code
+▶ **[Full-quality MP4](docs/demo.mp4)** - a real run of the CLI against the bundled Claude Code
 fixture, followed by the test suite. (The GPUI window itself needs a desktop display, so the
 recording shows the headless output of the same binary.)
 
