@@ -77,11 +77,40 @@ recording shows the headless output of the same binary.)
 Use `--session <id-or-slug>` when a store contains multiple sessions. Formats are
 auto-detected; no flag is needed to pick an agent.
 
+## Install with curl
+
+Prebuilt binaries for Linux, macOS and Windows are attached to
+[the latest release](https://github.com/ccclosed/throughline/releases/latest) - no toolchain
+needed.
+
+```bash
+# Linux x86_64
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/ccclosed/throughline/releases/latest/download/throughline-linux-x86_64.tar.gz \
+  | tar -xzO ./throughline > ~/.local/bin/throughline
+chmod +x ~/.local/bin/throughline
+
+# macOS (Apple Silicon)
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/ccclosed/throughline/releases/latest/download/throughline-macos-arm64.tar.gz \
+  | tar -xzO ./throughline > ~/.local/bin/throughline
+chmod +x ~/.local/bin/throughline
+```
+
+Windows (PowerShell):
+
+```powershell
+Invoke-WebRequest https://github.com/ccclosed/throughline/releases/latest/download/throughline-windows-x86_64.zip -OutFile throughline.zip
+Expand-Archive throughline.zip -DestinationPath .
+```
+
+Make sure `~/.local/bin` is on your `PATH`.
+
 ## Build
 
 Requires a recent stable Rust toolchain (edition 2024) and, on Linux, the GPUI desktop
 dependencies: Wayland/X11 headers, Vulkan (or GLES), xkbcommon, fontconfig and freetype,
-plus a C/C++ compiler for the bundled SQLite and OpenH264.
+plus a C compiler for the bundled SQLite.
 
 ```bash
 # Ubuntu/Debian - names vary by distro
