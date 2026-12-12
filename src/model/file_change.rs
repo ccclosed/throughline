@@ -89,11 +89,19 @@ impl FileChange {
         let before = self.before.as_deref().unwrap_or("");
         let after = self.after.as_deref().unwrap_or("");
         let diff = TextDiff::from_lines(before, after);
-        diff.unified_diff()
-            .header(
-                &format!("a/{}", self.path.display()),
-                &format!("b/{}", self.path.display()),
+        let (old_label, new_label) = if self.path.is_absolute() {
+            (
+                self.path.display().to_string(),
+                self.path.display().to_string(),
             )
+        } else {
+            (
+                format!("a/{}", self.path.display()),
+                format!("b/{}", self.path.display()),
+            )
+        };
+        diff.unified_diff()
+            .header(&old_label, &new_label)
             .to_string()
     }
 
@@ -219,7 +227,8 @@ mod tests {
         assert!(diff.contains("-two"));
         assert!(diff.contains("+2"));
         assert!(diff.contains("+four"));
-        assert!(diff.contains("a//tmp/a.txt"));
+        assert!(diff.contains("--- /tmp/a.txt"));
+        assert!(diff.contains("+++ /tmp/a.txt"));
     }
 
     #[test]

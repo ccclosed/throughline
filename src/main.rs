@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{CommandFactory, Parser};
-use throughline::headless;
+use throughline::headless::{self, ReportFormat};
 use throughline::parsers::TraceSource;
 
 #[derive(Parser, Debug)]
@@ -23,6 +23,9 @@ struct Cli {
     /// With --headless, emit JSON instead of a human summary
     #[arg(long)]
     json: bool,
+    /// With --headless, emit a Markdown report instead of a human summary
+    #[arg(long, conflicts_with_all = ["json", "follow"])]
+    markdown: bool,
     /// Follow a live session and print new steps as they arrive
     #[arg(long)]
     follow: bool,
@@ -42,9 +45,17 @@ fn main() -> anyhow::Result<()> {
         return headless::follow(&source, cli.json);
     }
 
-    if !(cli.headless || cfg!(not(desktop))) {
+    let format = if cli.markdown {
+        ReportFormat::Markdown
+    } else if cli.json {
+        ReportFormat::Json
+    } else {
+        ReportFormat::Human
+    };
+    let wants_report = cli.json || cli.markdown;
+    if !(cli.headless || wants_report || cfg!(not(desktop))) {
         #[cfg(desktop)]
         return throughline::ui::run(source);
     }
-    headless::print_session(&source, cli.json)
+    headless::print_session(&source, format)
 }

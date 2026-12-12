@@ -15,15 +15,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: macos-latest
+            name: macos
+            archive: throughline-macos
+            upload_path: throughline-macos-*.tar.gz
           - os: ubuntu-latest
             name: linux-x86_64
             archive: throughline-linux-x86_64.tar.gz
-          - os: macos-14
-            name: macos-aarch64
-            archive: throughline-macos-aarch64.tar.gz
+            upload_path: throughline-linux-x86_64.tar.gz
           - os: windows-latest
             name: windows-x86_64
             archive: throughline-windows-x86_64.zip
+            upload_path: throughline-windows-x86_64.zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -50,7 +53,13 @@ jobs:
           mkdir -p dist
           cp target/release/throughline dist/
           cp README.md LICENSE dist/
-          tar -czf "${{ matrix.archive }}" -C dist .
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            ARCHIVE="throughline-macos-$(uname -m).tar.gz"
+          else
+            ARCHIVE="${{ matrix.archive }}"
+          fi
+          tar -czf "$ARCHIVE" -C dist .
+          echo "Packaged $ARCHIVE"
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -64,7 +73,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.archive }}
-          path: ${{ matrix.archive }}
+          path: ${{ matrix.upload_path }}
 
   release:
     name: publish release

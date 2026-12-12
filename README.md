@@ -42,6 +42,9 @@ recording shows the headless output of the same binary.)
 - **File diffs.** Unified and side-by-side views with syntax highlighting, generated from
   edit/write/patch payloads (or an agent-provided patch).
 - **Live follow.** `notify` watches the session file and streams updated snapshots into the UI.
+- **Report export.** `--headless` prints a terminal summary, `--json` a machine-readable
+  dump, and `--markdown` a self-contained report (summary table, timeline, tool usage and
+  file diffs) ready to paste into an issue or PR.
 - **Keyboard-first.** Vim-style navigation, filters and inspector tabs, with full mouse support.
 
 ## The window
@@ -110,6 +113,7 @@ throughline ~/.codex/sessions/2026/02/03/rollout-2026-02-03T10-00-00-….jsonl
 # Terminal output instead of a window
 throughline session.jsonl --headless
 throughline session.jsonl --headless --json | jq .
+throughline session.jsonl --headless --markdown > report.md
 
 # Follow a live session
 throughline session.jsonl --follow

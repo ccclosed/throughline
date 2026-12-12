@@ -106,6 +106,34 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// Inverse of [`days_from_civil`].
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if month <= 2 { y + 1 } else { y }, month, day)
+}
+
+/// Renders epoch milliseconds as `YYYY-MM-DD HH:MM:SS UTC`.
+pub fn format_timestamp_utc(ms: i64) -> String {
+    let seconds = ms.div_euclid(1000);
+    let days = seconds.div_euclid(86_400);
+    let rem = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
 /// Timestamp from a JSON value: RFC3339 string, epoch number, or `{ "created": n }`.
 pub fn value_timestamp(value: &Value) -> Option<i64> {
     match value {
@@ -312,6 +340,28 @@ mod tests {
             "line"
         );
         assert_eq!(tool_output_text(&json!({"output": "done"})), "done");
+    }
+
+    #[test]
+    fn formats_utc_timestamps() {
+        assert_eq!(format_timestamp_utc(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(
+            format_timestamp_utc(1_735_689_600_000),
+            "2025-01-01 00:00:00 UTC"
+        );
+        assert_eq!(
+            format_timestamp_utc(1_735_689_600_250),
+            "2025-01-01 00:00:00 UTC"
+        );
+        assert_eq!(
+            format_timestamp_utc(1_735_693_200_000),
+            "2025-01-01 01:00:00 UTC"
+        );
+        // Round-trips against the parser.
+        for ts in [0i64, 1_735_689_600_000, 1_767_225_599_000] {
+            let text = format_timestamp_utc(ts).replace(" UTC", "Z").replace(' ', "T");
+            assert_eq!(parse_timestamp(&text), Some(ts));
+        }
     }
 
     #[test]
