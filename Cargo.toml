@@ -1,0 +1,36 @@
+[package]
+name = "throughline"
+version = "0.1.0"
+edition = "2024"
+description = "A blazing-fast native Agent Trace Viewer for Claude Code, OpenCode and Codex CLI session logs"
+license = "MIT"
+repository = "https://github.com/ccclosed/throughline"
+readme = "README.md"
+keywords = ["agent", "trace", "viewer", "gpui", "llm"]
+categories = ["development-tools::debugging", "gui"]
+build = "build.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+notify = "9"
+rayon = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+similar = "3"
+
+# The GPUI UI only builds on desktop platforms. The core (model, parsers,
+# watcher) stays portable so it can be tested anywhere, including Android.
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

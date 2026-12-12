@@ -1,0 +1,45 @@
+{
+  "info": {
+    "id": "ses_fixture",
+    "title": "OpenCode fixture",
+    "directory": "/home/dev/project",
+    "modelID": "claude-sonnet-4",
+    "time": { "created": 1738576800000, "updated": 1738576810000 }
+  },
+  "messages": [
+    {
+      "info": {
+        "id": "msg_u1",
+        "role": "user",
+        "time": { "created": 1738576800000 }
+      },
+      "parts": [
+        { "type": "text", "text": "Explain the bug" }
+      ]
+    },
+    {
+      "info": {
+        "id": "msg_a1",
+        "role": "assistant",
+        "modelID": "claude-sonnet-4",
+        "tokens": { "input": 100, "output": 40, "cache": { "read": 500, "write": 10 } },
+        "cost": 0.02,
+        "time": { "created": 1738576801000 }
+      },
+      "parts": [
+        { "type": "reasoning", "text": "Look at the code" },
+        {
+          "type": "tool",
+          "tool": "read",
+          "callID": "call_r1",
+          "state": {
+            "status": "completed",
+            "input": { "path": "/home/dev/project/src/main.rs" },
+            "output": "fn main() {}"
+          }
+        },
+        { "type": "text", "text": "The bug is in main" }
+      ]
+    }
+  ]
+}
