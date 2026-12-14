@@ -23,6 +23,13 @@ the GPU-accelerated UI framework behind Zed - no Electron, no browser, no web ru
 
 ## Demo
 
+![Throughline desktop workspace showing a trace and file diff](docs/workspace.png)
+
+The desktop preview uses sample data and the GPUI test layout. Fonts and window
+decorations vary by platform.
+
+### Terminal demo
+
 ![throughline demo](docs/demo.gif)
 
 ▶ **[Full-quality MP4](docs/demo.mp4)** - a real run of the CLI against the bundled Claude Code
@@ -47,23 +54,19 @@ recording shows the headless output of the same binary.)
   file diffs) ready to paste into an issue or PR.
 - **Keyboard-first.** Vim-style navigation, filters and inspector tabs, with full mouse support.
 
-## The window
+## Exploring a trace
 
-```
-┌────────────────────────────────────────────────────────────────────────────┐
-│ throughline  [Claude Code] [claude-sonnet-4]  Fix the parser…  session.jsonl │
-│ tokens 1.2M   cache 94.9%   $3.41   steps 308   errors 5   50m 22s           │
-│ / filter…        [all] [shell] [edit] [read] [agent]   [errors 5] [live]     │
-├───────────────┬──────────────────────────────────────┬─────────────────────┤
-│ SESSIONS      │ TIMELINE                             │ INSPECTOR           │
-│ ▾ Fix parser  │  0.1s  ›  prompt   Fix the parser     │ Diff (2)  Output    │
-│   ● agent 1   │  6.5s  ✻  thinking Let me look…       │┌───────────────────┐│
-│   ● agent 2   │  8.1s  ±  edit     src/lib.rs         ││ src/lib.rs  +14 −1││
-│ FILES (3)     │ 12.0s  $  shell    cargo test         ││ @@ -1 +1 @@      ││
-│  src/lib.rs   │ 13.2s  ↳  result   test result: ok    ││ -old             ││
-│  README.md    │                                      ││ +new             ││
-└───────────────┴──────────────────────────────────────┴─────────────────────┘
-```
+The session sidebar breaks down token usage and links to prompts, subagents, file
+changes and errors. Select a prompt to jump to that turn. Select a file to open its
+diff, even when a single tool call changed several files.
+
+Use **All tools** to filter the timeline by a tool recorded in this session. Counts
+include both calls and their results. Combine a tool with search or **Errors** and
+use **Clear filters** to return to the full trace.
+
+On smaller screens the timeline takes priority. Use the two panel buttons at the
+top right to switch views. Press `z` to give a long diff the full window. **Copy**
+copies the complete contents of the current tab, including lines beyond the preview.
 
 ## Supported inputs
 
@@ -159,17 +162,20 @@ throughline ~/.claude/projects/my-project/
 | `k` / `↑` | Previous event |
 | `g` / `G` | First / last event |
 | `Enter` | Expand or collapse the selected event |
-| `/` | Focus search |
-| `Esc` | Clear search and filters |
+| `/`, `Ctrl-F`, `Cmd-F` | Focus search |
+| `Esc` | Close the tool menu, return from a full-window pane, or clear filters |
+| `t` | Choose a tool with `↑`/`↓` or `j`/`k`, then press `Enter` |
 | `e` | Toggle "errors only" |
 | `l` | Toggle live follow |
-| `Tab` | Cycle inspector tab (Diff → Output → Raw JSON) |
+| `b` / `i` | Toggle the session sidebar / inspector |
+| `z` | Toggle full-window inspector |
+| `Tab` | Open the inspector or cycle through Output, Diff (when available) and Raw JSON |
 | `f` | Toggle unified / side-by-side diff |
 | `q`, `Ctrl-Q` | Quit |
 
-In search mode printable keys edit the query (`←`/`→`, `Home`, `End`, `Backspace`, `Delete`
-work too); `Enter` commits, `Esc` clears. Click a timeline row to select it (again to expand),
-click a sidebar file to jump to its diff, click tool chips to filter.
+In search mode, type or paste a query. Use `←`/`→`, `Home`, `End`, `Backspace` and `Delete`
+to edit it. `Enter` returns to navigation and `Esc` clears all filters. Click a timeline
+row to select it and click it again to expand it.
 
 ## Architecture
 
@@ -188,8 +194,11 @@ src/
     common.rs       timestamps, content flattening, path helpers
   watcher/        notify-based debounced watcher + background SessionStream
   ui/             GPUI views (desktop only)
-    header.rs       stats, search, tool/error filters, live toggle
-    sidebar.rs      session/subagent tree, errors, changed files
+    header.rs       session identity, live follow and status
+    layout.rs       adaptive pane sizes and focus mode
+    sidebar.rs      usage, prompts, subagents, errors and changed files
+    index.rs        per-snapshot event, tool and change lookups
+    filters.rs      search, tool picker and errors-only filter
     timeline.rs     virtualized event list with token/latency bars
     inspector.rs    diff / output / raw JSON tabs
     highlight.rs    syntect syntax highlighting
@@ -216,8 +225,8 @@ by `tests/parser_tests.rs`.
 - The GPUI window needs a desktop OS; there is no Android/iOS backend upstream.
 - Live updates are debounced whole-file re-parses in the background (the UI always stays
   responsive), not per-line incremental parsing.
-- Syntax highlighting is line-oriented and best-effort; very large diffs and outputs are
-  capped in the inspector, with the full payload still available in Raw JSON.
+- Syntax highlighting is line-oriented. Large diffs, outputs and JSON are capped in
+  the inspector. Use **Copy** for the full text. Patch-only changes use unified view.
 - Cost is estimated from a small pricing table unless the log reports a real cost
   (OpenCode does).
 

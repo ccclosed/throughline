@@ -1,285 +1,438 @@
-//! Center pane: the virtualized event timeline / waterfall.
+//! Virtualized event rows. Timing and usage stay aligned across nesting levels.
 
-use gpui::{AnyElement, CursorStyle, Div, WeakEntity, list};
+use gpui::{
+    AnyElement, CursorStyle, Div, FontWeight, HighlightStyle, Role, StyledText, WeakEntity, list,
+};
 
+use super::components::*;
 use super::*;
+use crate::model::first_line;
 use crate::parsers::common::format_duration;
 
+#[derive(Clone, Copy)]
+struct Columns {
+    tokens: bool,
+    latency: bool,
+}
+
 impl TraceViewer {
-    pub(super) fn render_timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let weak = cx.weak_entity();
-        div()
+    pub(super) fn render_timeline(&self, layout: Layout, cx: &mut Context<Self>) -> Div {
+        let Some(session) = &self.session else {
+            return div();
+        };
+        let columns = Columns {
+            tokens: self.index.max_tokens > 0,
+            latency: self.index.max_duration > 0
+                && (layout.timeline >= 580. || self.index.max_tokens == 0),
+        };
+        let filtered = self.filter.is_active();
+        let total = session.step_count();
+        let shown = if filtered {
+            format!("{} / {total}", self.visible.len())
+        } else {
+            total.to_string()
+        };
+        let mut pane = column()
             .flex_1()
             .min_w_0()
             .h_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(theme::BG))
+            .overflow_hidden()
             .child(
-                div()
-                    .h(px(28.))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .border_b_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
-                    .text_xs()
-                    .text_color(rgb(theme::MUTED))
-                    .child("TIMELINE")
-                    .child(format!(
-                        "{} shown · {} total",
-                        self.visible.len(),
-                        self.session.as_ref().map(|s| s.events.len()).unwrap_or(0)
-                    )),
+                pane_header("Timeline")
+                    .child(count(shown, theme::TEXT))
+                    .when(filtered, |el| el.child(self.clear_button("reset", cx)))
+                    .child(div().flex_1())
+                    .when_some(session.duration_ms(), |el, ms| {
+                        el.child(
+                            row()
+                                .gap(px(6.))
+                                .text_size(px(12.))
+                                .text_color(rgb(theme::MUTED))
+                                .child(Icon::Clock.draw(14., theme::MUTED))
+                                .child(format_duration(ms)),
+                        )
+                    }),
             )
-            .child(
-                div()
+            .child(self.render_filters(cx));
+        if self.visible.is_empty() {
+            return pane.child(
+                column()
                     .flex_1()
-                    .min_h_0()
-                    .child(list(self.list_state.clone(), move |row, _window, cx| {
-                        let Some(entity) = weak.upgrade() else {
-                            return div().into_any_element();
-                        };
-                        let row_weak = weak.clone();
-                        entity.read_with(cx, |this, _| this.render_timeline_row(row, row_weak))
-                    })),
-            )
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .gap_2()
+                    .child(Icon::Find.draw(26., theme::MUTED))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(if filtered {
+                                "No matching events"
+                            } else {
+                                "No events yet"
+                            }),
+                    )
+                    .child(div().text_color(rgb(theme::MUTED)).child(if filtered {
+                        "Try a different search or tool."
+                    } else {
+                        "New events will appear here."
+                    }))
+                    .when(filtered, |el| {
+                        el.child(self.clear_button("empty-reset", cx))
+                    }),
+            );
+        }
+        let weak = cx.weak_entity();
+        pane = pane.child(
+            row()
+                .flex_none()
+                .h(px(30.))
+                .gap_2()
+                .px_4()
+                .bg(rgb(theme::PANEL))
+                .border_y_1()
+                .border_color(rgb(theme::BORDER_SUBTLE))
+                .text_size(px(11.))
+                .text_color(rgb(theme::MUTED))
+                .child(div().w(px(61.)).child("Elapsed"))
+                .child(div().flex_1().child("Event"))
+                .when(columns.tokens, |el| el.child(metric_label("Tokens")))
+                .when(columns.latency, |el| el.child(metric_label("Duration")))
+                .child(div().w(px(14.))),
+        );
+        pane.child(
+            list(self.list_state.clone(), move |ix, _, cx| {
+                let Some(entity) = weak.upgrade() else {
+                    return div().into_any_element();
+                };
+                entity
+                    .read(cx)
+                    .render_timeline_row(ix, columns, weak.clone())
+            })
+            .flex_1()
+            .min_h_0()
+            .w_full(),
+        )
     }
 
-    fn render_timeline_row(&self, row: usize, weak: WeakEntity<Self>) -> AnyElement {
-        let Some(session) = self.session.as_ref() else {
+    fn render_timeline_row(
+        &self,
+        row_ix: usize,
+        columns: Columns,
+        weak: WeakEntity<Self>,
+    ) -> AnyElement {
+        let (Some(session), Some(&ix)) = (&self.session, self.visible.get(row_ix)) else {
             return div().into_any_element();
         };
-        let Some(&event_ix) = self.visible.get(row) else {
-            return div().into_any_element();
-        };
-        let event = &session.events[event_ix];
-        let selected = row == self.selected;
+        let event = &session.events[ix];
+        let selected = row_ix == self.selected;
         let expanded = self.expanded.contains(&event.id);
-        let depth = self.depths.get(event_ix).copied().unwrap_or(0).min(10);
-        let start = session.started_at_ms.unwrap_or(0);
-        let relative = event
-            .timestamp_ms
-            .map(|ts| format_duration((ts - start).max(0) as u64))
-            .unwrap_or_else(|| "–".to_string());
+        let indent = self.index.depths[ix].min(4) as f32 * 12.;
         let color = event_color(event);
-        let max_tokens = self.max_event_tokens.max(1);
-        let fraction = (event.usage.total() as f32 / max_tokens as f32).clamp(0.0, 1.0);
-        let click_weak = weak.clone();
-
-        div()
-            .id(format!("timeline-row-{row}"))
-            .flex()
-            .flex_col()
-            .px_3()
-            .py_1()
-            .border_b_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
-            .bg(if selected {
-                rgb(theme::SELECTION)
-            } else {
-                rgb(theme::BG)
-            })
-            .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.bg(rgb(theme::PANEL_ALT)))
-            .on_click(move |_, _, cx| {
-                let _ = click_weak.update(cx, |this, cx| {
-                    this.select_row(row);
-                    cx.notify();
-                });
-            })
+        let title = event_summary(event);
+        let error = event.is_error();
+        let background = if selected {
+            theme::SELECTION
+        } else if error {
+            theme::DIFF_DEL_BG
+        } else {
+            theme::BG
+        };
+        let elapsed = event
+            .timestamp_ms
+            .zip(session.started_at_ms)
+            .map(|(ts, start)| format_duration(ts.saturating_sub(start).max(0) as u64))
+            .unwrap_or_else(|| "—".into());
+        let mut line = row()
+            .gap_2()
+            .pl(px(13.))
+            .pr_4()
+            .h(px(theme::ROW_HEIGHT - 1.))
+            .flex_none()
             .child(
                 div()
-                    .flex()
-                    .items_center()
+                    .w(px(61.))
+                    .flex_none()
+                    .font_family(theme::MONO)
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::MUTED))
+                    .child(elapsed),
+            )
+            .child(
+                row()
                     .gap_2()
-                    .pl(px(depth as f32 * 14.))
+                    .flex_1()
+                    .min_w_0()
+                    .pl(px(indent))
+                    .child(event_badge(event))
                     .child(
                         div()
-                            .w(px(58.))
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(rgb(theme::MUTED))
-                            .child(relative),
-                    )
-                    .child(
-                        div()
-                            .w(px(14.))
-                            .flex_shrink_0()
-                            .text_sm()
+                            .w(px(57.))
+                            .flex_none()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(color))
-                            .child(event_glyph(event)),
-                    )
-                    .child(
-                        div()
-                            .w(px(64.))
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(rgb(color))
-                            .child(event.kind.label()),
+                            .child(event_label(event)),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_sm()
-                            .text_color(rgb(if event.is_error() {
+                            .truncate()
+                            .text_color(rgb(if error {
                                 theme::RED
-                            } else {
+                            } else if selected {
                                 theme::TEXT_BRIGHT
+                            } else {
+                                theme::TEXT
                             }))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(event.title()),
-                    )
-                    .child(
-                        div()
-                            .w(px(60.))
-                            .h(px(4.))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(rgb(theme::PANEL_ALT))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(rgb(color))
-                                    .w(px(60. * fraction)),
-                            ),
-                    )
-                    .when_some(event.usage_badge(), |this, badge| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(theme::ACCENT))
-                                .child(format!("{badge} tok")),
-                        )
-                    })
-                    .when_some(event.duration_ms, |this, ms| {
-                        let fraction =
-                            (ms as f32 / self.max_event_duration as f32).clamp(0.0, 1.0);
-                        this.child(
-                            div()
-                                .w(px(40.))
-                                .h(px(4.))
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .bg(rgb(theme::PANEL_ALT))
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .rounded_full()
-                                        .bg(rgb(theme::YELLOW))
-                                        .w(px(40. * fraction)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(theme::MUTED))
-                                .child(format_duration(ms)),
-                        )
-                    })
-                    .when(event.is_error(), |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(theme::RED))
-                                .child("error"),
-                        )
-                    })
-                    .child(
-                        div()
-                            .w(px(12.))
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(rgb(theme::MUTED))
-                            .child(if expanded { "▾" } else { "▸" }),
+                            .child(matched_text(title.clone(), &self.filter.query)),
                     ),
+            );
+        if columns.tokens {
+            line = line.child(metric(
+                event.usage_badge(),
+                event.usage.total(),
+                self.index.max_tokens,
+                theme::BLUE,
+            ));
+        }
+        if columns.latency {
+            line = line.child(metric(
+                event.duration_ms.map(format_duration),
+                event.duration_ms.unwrap_or_default(),
+                self.index.max_duration,
+                theme::YELLOW,
+            ));
+        }
+        line = line.child(Icon::from_open(expanded).draw(
+            14.,
+            if selected {
+                theme::ACCENT
+            } else {
+                theme::MUTED
+            },
+        ));
+        column()
+            .id(("timeline-row", ix))
+            .role(Role::Button)
+            .aria_label(format!("{} {title}", event_label(event)))
+            .aria_selected(selected)
+            .aria_expanded(expanded)
+            .w_full()
+            .overflow_hidden()
+            .bg(rgb(background))
+            .border_b_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .cursor(CursorStyle::PointingHand)
+            .when(!selected && !error, |el| {
+                el.hover(|s| s.bg(rgb(theme::HOVER)))
+            })
+            .on_click(move |_, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.select_row(row_ix);
+                    cx.notify();
+                });
+            })
+            .child(
+                column()
+                    .border_l(px(3.))
+                    .border_color(rgb(if selected {
+                        theme::ACCENT
+                    } else if error {
+                        theme::RED
+                    } else {
+                        background
+                    }))
+                    .child(line)
+                    .when(expanded, |el| {
+                        el.child(self.render_event_details(event, ix))
+                    }),
             )
-            .when(expanded, |this| this.child(self.render_event_details(event)))
             .into_any_element()
     }
 
-    fn render_event_details(&self, event: &TraceEvent) -> Div {
-        let mut details = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .pl(px(84.))
-            .pr_2()
-            .pb_1();
-        match &event.kind {
+    fn render_event_details(&self, event: &TraceEvent, ix: usize) -> Div {
+        let mut details = column()
+            .gap_2()
+            .ml(px(82.))
+            .mr_4()
+            .mb_3()
+            .p_3()
+            .rounded_md()
+            .bg(rgb(theme::PANEL_DEEP))
+            .text_size(px(12.))
+            .line_height(px(19.));
+        let input;
+        let body = match &event.kind {
             EventKind::ToolCall(call) => {
-                let input = serde_json::to_string_pretty(&call.input).unwrap_or_default();
-                details = details.child(text_preview(&input, 8, theme::TEXT, true));
-                if call.kind.is_diff() {
-                    if let Some(session) = &self.session {
-                        for change in session
-                            .file_changes
-                            .iter()
-                            .filter(|change| change.event_id == event.id)
-                            .take(2)
-                        {
-                            details = details.child(
+                input = serde_json::to_string_pretty(&call.input).unwrap_or_default();
+                input.as_str()
+            }
+            _ => event.body().unwrap_or_default(),
+        };
+        details = details.child(text_preview(body));
+        if let Some(session) = &self.session
+            && let Some(changes) = self.index.changes.get(&ix)
+        {
+            for &change_ix in changes.iter().take(2) {
+                let change = &session.file_changes[change_ix];
+                details = details
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(rgb(theme::GREEN))
-                                    .child(format!(
-                                        "{}  +{} −{}",
-                                        sidebar::short_path(&change.path),
-                                        change.additions,
-                                        change.deletions
-                                    )),
-                            );
-                            let diff: String = change
-                                .unified_diff()
-                                .lines()
-                                .take(6)
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            details = details.child(text_preview(&diff, 6, theme::MUTED, true));
-                        }
-                    }
-                }
-            }
-            EventKind::ToolResult(result) => {
-                details = details.child(text_preview(&result.output, 6, theme::MUTED, true));
-            }
-            _ => {
-                if let Some(body) = event.body() {
-                    details = details.child(text_preview(body, 8, theme::TEXT, false));
-                }
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_ellipsis_start()
+                                    .child(change.path.display().to_string()),
+                            )
+                            .child(line_stats(change.additions, change.deletions)),
+                    )
+                    .child(text_preview(&change.unified_diff()));
             }
         }
         details
     }
 }
 
-fn text_preview(text: &str, max_lines: usize, color: u32, mono: bool) -> Div {
-    let total = text.lines().count();
-    let lines: Vec<&str> = text.lines().take(max_lines).collect();
-    div()
-        .flex()
-        .flex_col()
-        .text_xs()
-        .text_color(rgb(color))
-        .when(mono, |this| this.font_family("monospace"))
-        .children(
-            lines
-                .into_iter()
-                .map(|line| div().whitespace_nowrap().child(line.to_string())),
-        )
-        .when(total > max_lines, |this| {
-            this.child(
+fn metric_label(label: &'static str) -> Div {
+    div().w(px(60.)).text_right().child(label)
+}
+
+fn metric(value: Option<String>, n: u64, max: u64, color: u32) -> Div {
+    column()
+        .w(px(60.))
+        .flex_none()
+        .items_end()
+        .gap(px(3.))
+        .when_some(value, |el, value| {
+            el.child(
                 div()
-                    .text_color(rgb(theme::MUTED))
-                    .child(format!("… {} more lines", total - max_lines)),
+                    .text_size(px(11.))
+                    .font_family(theme::MONO)
+                    .text_color(rgb(theme::TEXT))
+                    .child(value),
+            )
+            .child(
+                row()
+                    .w(px(48.))
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(rgb(theme::BORDER))
+                    .when(n > 0, |el| {
+                        el.child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(rgb(color))
+                                .w(px((48. * n as f32 / max.max(1) as f32).max(2.))),
+                        )
+                    }),
             )
         })
+}
+
+fn text_preview(text: &str) -> Div {
+    let lines = text.lines().count();
+    column()
+        .font_family(theme::MONO)
+        .children(
+            text.lines()
+                .take(6)
+                .map(|line| div().truncate().child(line.to_string())),
+        )
+        .when(lines > 6, |el| {
+            el.child(
+                div()
+                    .text_color(rgb(theme::MUTED))
+                    .child(format!("{} more lines", lines - 6)),
+            )
+        })
+}
+
+fn matched_text(title: String, query: &str) -> StyledText {
+    let mut highlights = Vec::new();
+    if !query.is_empty() {
+        // Keep offsets in the original UTF-8 string, including for case folds of different lengths.
+        let target = query.to_lowercase();
+        let mut next = 0;
+        for (start, _) in title.char_indices() {
+            if start < next {
+                continue;
+            }
+            let mut end = start;
+            let mut candidate = title[start..].chars().flat_map(|ch| {
+                end += ch.len_utf8();
+                ch.to_lowercase()
+            });
+            if target.chars().all(|ch| candidate.next() == Some(ch)) {
+                next = end;
+                highlights.push((
+                    start..end,
+                    HighlightStyle {
+                        color: Some(rgb(theme::BG).into()),
+                        background_color: Some(rgb(theme::YELLOW).into()),
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+    }
+    StyledText::new(title).with_highlights(highlights)
+}
+
+pub(super) fn event_summary(event: &TraceEvent) -> String {
+    match &event.kind {
+        EventKind::ToolCall(call) if !call.summary.is_empty() => first_line(&call.summary, 160),
+        EventKind::ToolResult(result) if result.output.trim().is_empty() => "No output".into(),
+        EventKind::ToolResult(result) => first_line(&result.output, 160),
+        _ => event.title(),
+    }
+}
+
+pub(super) fn event_label(event: &TraceEvent) -> &'static str {
+    if event.is_error() {
+        "error"
+    } else {
+        event.kind.label()
+    }
+}
+
+pub(super) fn event_badge(event: &TraceEvent) -> Div {
+    let icon = match &event.kind {
+        _ if event.is_error() => Icon::Alert,
+        EventKind::UserPrompt { .. } => Icon::Prompt,
+        EventKind::AssistantMessage { .. } => Icon::Message,
+        EventKind::AssistantThought { .. } => Icon::Thought,
+        EventKind::ToolCall(call) => tool_icon(call.kind),
+        EventKind::ToolResult(_) => Icon::Result,
+        EventKind::Error { .. } => Icon::Alert,
+    };
+    let color = event_color(event);
+    row()
+        .size(px(24.))
+        .flex_none()
+        .justify_center()
+        .rounded_md()
+        .bg(rgb(color).alpha(0.1))
+        .child(icon.draw(15., color))
+}
+
+pub(super) fn tool_icon(tool: ToolKind) -> Icon {
+    match tool {
+        ToolKind::Bash => Icon::Terminal,
+        ToolKind::FileEdit | ToolKind::FileWrite => Icon::Write,
+        ToolKind::Patch => Icon::Diff,
+        ToolKind::FileRead => Icon::Read,
+        ToolKind::Grep | ToolKind::Glob => Icon::Find,
+        ToolKind::SubagentSpawn => Icon::Branch,
+        ToolKind::WebFetch | ToolKind::WebSearch => Icon::Web,
+        ToolKind::Todo => Icon::Plan,
+        ToolKind::Other => Icon::Tool,
+    }
 }
 
 pub(super) fn event_color(event: &TraceEvent) -> u32 {
@@ -293,7 +446,7 @@ pub(super) fn event_color(event: &TraceEvent) -> u32 {
         EventKind::ToolCall(call) => match call.kind {
             ToolKind::Bash => theme::YELLOW,
             ToolKind::FileEdit | ToolKind::FileWrite | ToolKind::Patch => theme::GREEN,
-            ToolKind::FileRead | ToolKind::Grep | ToolKind::Glob => theme::CYAN,
+            ToolKind::FileRead | ToolKind::Grep | ToolKind::Glob => theme::BLUE,
             ToolKind::SubagentSpawn => theme::ORANGE,
             ToolKind::WebFetch | ToolKind::WebSearch => theme::ACCENT,
             ToolKind::Todo => theme::PURPLE,
@@ -301,16 +454,5 @@ pub(super) fn event_color(event: &TraceEvent) -> u32 {
         },
         EventKind::ToolResult(_) => theme::MUTED,
         EventKind::Error { .. } => theme::RED,
-    }
-}
-
-fn event_glyph(event: &TraceEvent) -> &'static str {
-    match &event.kind {
-        EventKind::UserPrompt { .. } => "›",
-        EventKind::AssistantMessage { .. } => "◆",
-        EventKind::AssistantThought { .. } => "✻",
-        EventKind::ToolCall(call) => call.kind.glyph(),
-        EventKind::ToolResult(_) => "↳",
-        EventKind::Error { .. } => "!",
     }
 }

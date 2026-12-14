@@ -1,552 +1,515 @@
-//! Right pane inspector: unified/side-by-side diffs, tool output, raw JSON.
+//! Event inspector. Only the selected file is diffed and highlighted.
 
-use gpui::{CursorStyle, Div};
-use serde_json::Value;
+use gpui::{ClipboardItem, Div, FontWeight, Role};
 use similar::ChangeTag;
 
+use super::components::*;
 use super::*;
+use crate::model::{ToolResult, format_usd};
 use crate::parsers::common::format_duration;
 
 impl TraceViewer {
-    pub(super) fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .w(px(460.))
+    pub(super) fn render_inspector(&self, layout: Layout, cx: &mut Context<Self>) -> Div {
+        let full = layout.timeline == 0.;
+        let mut pane = column()
+            .w(px(layout.inspector))
+            .flex_none()
             .h_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
+            .overflow_hidden()
             .bg(rgb(theme::PANEL))
             .border_l_1()
             .border_color(rgb(theme::BORDER))
-            .child(self.render_inspector_header(cx))
             .child(
-                div()
-                    .id("inspector-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.inspector_scroll)
-                    .child(match (self.selected_event(), self.inspector_tab) {
-                        (Some(event), InspectorTab::Diff) => self.render_diff_tab(event),
-                        (Some(event), InspectorTab::Output) => self.render_output_tab(event),
-                        (Some(event), InspectorTab::Raw) => self.render_raw_tab(event),
-                        (None, _) => empty_panel("Select an event in the timeline to inspect it."),
-                    }),
-            )
-    }
-
-    fn render_inspector_header(&self, cx: &mut Context<Self>) -> Div {
-        let tabs = [InspectorTab::Diff, InspectorTab::Output, InspectorTab::Raw];
-        div()
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(rgb(theme::BORDER))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .when_some(self.selected_event(), |this, event| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(timeline::event_color(event)))
-                                .child(event.kind.label()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_sm()
-                                .text_color(rgb(theme::TEXT_BRIGHT))
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(event.title()),
-                        )
-                        .when_some(event.timestamp_ms, |this, ts| {
-                            let start = self
-                                .session
-                                .as_ref()
-                                .and_then(|s| s.started_at_ms)
-                                .unwrap_or(ts);
-                            this.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(theme::MUTED))
-                                    .child(format_duration((ts - start).max(0) as u64)),
-                            )
-                        })
+                pane_header("Inspector")
+                    .when_some(self.selected_event_index(), |el, ix| {
+                        el.child(count(format!("#{}", ix + 1), theme::MUTED))
                     })
-                    .when(self.selected_event().is_none(), |this| {
-                        this.child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(theme::MUTED))
-                                .child("Inspector"),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .pb_1()
-                    .children(tabs.into_iter().map(|tab| {
-                        let active = self.inspector_tab == tab;
-                        let count = if tab == InspectorTab::Diff {
-                            self.selected_event()
-                                .map(|event| self.changes_for_event(event).len())
-                                .unwrap_or(0)
-                        } else {
-                            0
-                        };
-                        let label = if tab == InspectorTab::Diff {
-                            format!("Diff ({count})")
-                        } else {
-                            tab.label().to_string()
-                        };
-                        div()
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .text_xs()
-                            .cursor(CursorStyle::PointingHand)
-                            .bg(if active {
-                                rgb(theme::PANEL_ALT)
-                            } else {
-                                rgb(theme::PANEL)
-                            })
-                            .text_color(if active {
-                                rgb(theme::TEXT_BRIGHT)
-                            } else {
-                                rgb(theme::MUTED)
-                            })
-                            .hover(|style| style.bg(rgb(theme::SELECTION)))
-                            .id(format!("inspector-tab-{}", tab.label()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.inspector_tab = tab;
-                                cx.notify();
-                            }))
-                            .child(label)
-                    }))
                     .child(div().flex_1())
-                    .when(self.inspector_tab == InspectorTab::Diff, |this| {
-                        this.child(
-                            div()
-                                .px_2()
-                                .py_1()
-                                .rounded_sm()
-                                .text_xs()
-                                .cursor(CursorStyle::PointingHand)
-                                .bg(rgb(theme::PANEL_ALT))
-                                .text_color(rgb(theme::TEXT))
-                                .hover(|style| style.bg(rgb(theme::SELECTION)))
-                                .id("diff-mode")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.diff_split = !this.diff_split;
-                                    cx.notify();
-                                }))
-                                .child(if self.diff_split { "split" } else { "unified" }),
+                    .when(self.selected_event().is_some(), |el| {
+                        el.child(self.copy_button(cx))
+                    })
+                    .child(
+                        icon_button(
+                            "focus-inspector",
+                            if full {
+                                "Back to timeline"
+                            } else {
+                                "Expand inspector (Z)"
+                            },
+                            if full { Icon::Restore } else { Icon::Expand },
+                            false,
                         )
-                    }),
-            )
-    }
-
-    fn render_diff_tab(&self, event: &TraceEvent) -> Div {
-        let changes = self.changes_for_event(event);
-        if changes.is_empty() {
-            return empty_panel(
-                "No file changes recorded for this event. edit / write / patch tool calls populate this tab.",
-            );
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_2()
-            .children(
-                changes
-                    .into_iter()
-                    .take(8)
-                    .map(|change| self.render_file_change(change)),
-            )
-    }
-
-    fn render_file_change(&self, change: &FileChange) -> Div {
-        let extension = change
-            .path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("txt")
-            .to_string();
-        let has_diff_content =
-            change.patch.is_some() || change.before.is_some() || change.after.is_some();
-        let body = if !has_diff_content && !change.is_empty() {
-            div()
-                .px_2()
-                .py_2()
-                .text_xs()
-                .text_color(rgb(theme::MUTED))
-                .child(
-                    "The agent recorded line counts but not the patch content for this file.",
-                )
-        } else if self.diff_split {
-            self.render_split_diff(change, &extension)
-        } else {
-            self.render_unified_diff(change, &extension)
-        };
-        div()
-            .flex()
-            .flex_col()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(theme::BORDER))
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .bg(rgb(theme::PANEL_ALT))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(rgb(theme::TEXT_BRIGHT))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(change.path.display().to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .text_xs()
-                            .child(
-                                div()
-                                    .text_color(rgb(theme::GREEN))
-                                    .child(format!("+{}", change.additions)),
-                            )
-                            .child(
-                                div()
-                                    .text_color(rgb(theme::RED))
-                                    .child(format!("−{}", change.deletions)),
-                            ),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if full {
+                                this.panels.show_timeline();
+                            } else {
+                                this.panels.focused = true;
+                            }
+                            cx.notify();
+                        })),
                     ),
-            )
-            .child(body)
-    }
-
-    fn render_unified_diff(&self, change: &FileChange, extension: &str) -> Div {
-        let diff = change.unified_diff();
-        let lines: Vec<&str> = diff.lines().collect();
-        let shown = lines.len().min(600);
-        let mut container = div()
-            .flex()
-            .flex_col()
-            .font_family("monospace")
-            .text_xs()
-            .children(lines[..shown].iter().map(|line| {
-                let is_hunk = line.starts_with("@@");
-                let is_header = line.starts_with("+++") || line.starts_with("---");
-                let sign = if is_header {
-                    ""
-                } else {
-                    match line.chars().next() {
-                        Some('+') => "+",
-                        Some('-') => "-",
-                        Some(' ') => " ",
-                        _ => "",
-                    }
-                };
-                let is_content = !is_header && !is_hunk && !sign.is_empty();
-                let bg = if is_hunk {
-                    Some(theme::DIFF_HUNK)
-                } else if is_header {
-                    None
-                } else {
-                    match sign {
-                        "+" => Some(theme::DIFF_ADD_BG),
-                        "-" => Some(theme::DIFF_DEL_BG),
-                        _ => None,
-                    }
-                };
-                let spans = if is_content {
-                    self.highlighter.spans(&line[1..], extension)
-                } else {
-                    let color = if is_hunk {
-                        rgb(theme::ACCENT)
-                    } else if is_header {
-                        rgb(theme::MUTED)
-                    } else {
-                        rgb(theme::TEXT)
-                    };
-                    vec![(line.to_string(), color)]
-                };
-                div()
-                    .flex()
-                    .items_start()
-                    .when_some(bg, |this, bg| this.bg(rgb(bg)))
-                    .child(
-                        div()
-                            .w(px(18.))
-                            .flex_shrink_0()
-                            .text_color(rgb(theme::MUTED))
-                            .child(sign.to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .whitespace_nowrap()
-                            .children(spans.into_iter().map(|(text, color)| {
-                                div().text_color(color).child(text)
-                            })),
-                    )
-            }));
-        if lines.len() > shown {
-            container = container.child(capped_notice(shown, lines.len()));
-        }
-        container
-    }
-
-    fn render_split_diff(&self, change: &FileChange, extension: &str) -> Div {
-        let rows = change.side_by_side();
-        let total = rows.len();
-        let shown = total.min(500);
-        let mut container = div()
-            .flex()
-            .flex_col()
-            .font_family("monospace")
-            .text_xs()
-            .children(rows.into_iter().take(shown).map(|row| {
-                let old_bg = if row.old.is_empty() || row.tag == ChangeTag::Equal {
-                    None
-                } else {
-                    Some(theme::DIFF_DEL_BG)
-                };
-                let new_bg = if row.new.is_empty() || row.tag == ChangeTag::Equal {
-                    None
-                } else {
-                    Some(theme::DIFF_ADD_BG)
-                };
-                div()
-                    .flex()
-                    .items_start()
-                    .child(self.diff_cell(row.old_line, &row.old, old_bg, extension))
-                    .child(div().w(px(1.)).bg(rgb(theme::BORDER)))
-                    .child(self.diff_cell(row.new_line, &row.new, new_bg, extension))
-            }));
-        if total > shown {
-            container = container.child(capped_notice(shown, total));
-        }
-        container
-    }
-
-    fn diff_cell(
-        &self,
-        line_no: String,
-        text: &str,
-        bg: Option<u32>,
-        extension: &str,
-    ) -> Div {
-        div()
-            .flex()
-            .items_start()
-            .flex_1()
-            .min_w_0()
-            .when_some(bg, |this, bg| this.bg(rgb(bg)))
+            );
+        let Some(event) = self.selected_event() else {
+            return pane.child(
+                column()
+                    .flex_1()
+                    .justify_center()
+                    .items_center()
+                    .gap_2()
+                    .text_color(rgb(theme::MUTED))
+                    .child(Icon::PanelRight.draw(26., theme::MUTED))
+                    .child("Select an event to inspect it."),
+            );
+        };
+        let mut meta = row()
+            .gap_2()
+            .px_4()
+            .pb_3()
+            .flex_none()
+            .text_size(px(12.))
+            .text_color(rgb(theme::MUTED))
+            .child(timeline::event_badge(event))
             .child(
                 div()
-                    .w(px(30.))
-                    .flex_shrink_0()
-                    .text_color(rgb(theme::MUTED))
-                    .child(line_no),
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(timeline::event_color(event)))
+                    .child(timeline::event_label(event)),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .whitespace_nowrap()
-                    .children(
-                        self.highlighter
-                            .spans(text, extension)
-                            .into_iter()
-                            .map(|(text, color)| div().text_color(color).child(text)),
-                    ),
+                    .truncate()
+                    .child(timeline::event_summary(event)),
+            );
+        if let Some(start) = self.session.as_ref().and_then(|s| s.started_at_ms)
+            && let Some(ts) = event.timestamp_ms
+        {
+            meta = meta.child(div().flex_none().child(format!(
+                "+{}",
+                format_duration(ts.saturating_sub(start).max(0) as u64)
+            )));
+        }
+        pane = pane.child(meta).child(self.tabs(cx));
+        let body = match self.inspector_tab {
+            InspectorTab::Diff => self.render_diff(cx),
+            InspectorTab::Output => self.render_output(event),
+            InspectorTab::Raw => self.code_block("Raw JSON", &raw_text(event), true, false),
+        };
+        pane.child(
+            div()
+                .id("inspector-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.inspector_scroll)
+                .p_4()
+                .child(body),
+        )
+        .when(
+            !event.usage.is_zero() || event.duration_ms.is_some() || event.cost_usd.is_some(),
+            |el| {
+                el.child(
+                    row()
+                        .flex_none()
+                        .gap_3()
+                        .px_4()
+                        .py_2()
+                        .border_t_1()
+                        .border_color(rgb(theme::BORDER))
+                        .text_size(px(12.))
+                        .text_color(rgb(theme::MUTED))
+                        .when_some(event.usage_badge(), |el, n| el.child(format!("{n} tokens")))
+                        .when_some(event.duration_ms, |el, ms| el.child(format_duration(ms)))
+                        .when_some(event.cost_usd, |el, usd| el.child(format_usd(usd))),
+                )
+            },
+        )
+    }
+
+    fn tabs(&self, cx: &mut Context<Self>) -> Div {
+        let changes = self.change_count();
+        let tabs = [InspectorTab::Output, InspectorTab::Diff, InspectorTab::Raw];
+        row()
+            .flex_none()
+            .gap_1()
+            .px_3()
+            .border_b_1()
+            .border_color(rgb(theme::BORDER))
+            .children(
+                tabs.into_iter()
+                    .filter(|&tab| tab != InspectorTab::Diff || changes > 0)
+                    .map(|tab| {
+                        let selected = tab == self.inspector_tab;
+                        button(tab.label(), tab.label())
+                            .role(Role::Tab)
+                            .aria_selected(selected)
+                            .h(px(35.))
+                            .rounded_none()
+                            .border_b_2()
+                            .font_weight(FontWeight::MEDIUM)
+                            .border_color(rgb(if selected {
+                                theme::ACCENT
+                            } else {
+                                theme::PANEL
+                            }))
+                            .text_color(rgb(if selected {
+                                theme::ACCENT
+                            } else {
+                                theme::MUTED
+                            }))
+                            .child(tab.label())
+                            .when(tab == InspectorTab::Diff, |el| {
+                                el.child(count(changes, theme::TEXT))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.inspector_tab = tab;
+                                this.reset_inspector();
+                                cx.notify();
+                            }))
+                    }),
             )
     }
 
-    fn render_output_tab(&self, event: &TraceEvent) -> Div {
-        let mut blocks: Vec<(String, String)> = Vec::new();
-        match &event.kind {
-            EventKind::ToolCall(call) => {
-                blocks.push((
-                    "input".to_string(),
-                    serde_json::to_string_pretty(&call.input).unwrap_or_default(),
-                ));
-                if let Some(result) = self.result_for_call(&call.call_id) {
-                    if let EventKind::ToolResult(result) = &result.kind {
-                        blocks.push((
-                            if result.is_error {
-                                "error output".to_string()
-                            } else {
-                                "output".to_string()
-                            },
-                            result.output.clone(),
-                        ));
-                    }
-                }
-            }
-            EventKind::ToolResult(result) => {
-                blocks.push(("output".to_string(), result.output.clone()));
-            }
-            _ => {
-                if let Some(body) = event.body() {
-                    blocks.push(("content".to_string(), body.to_string()));
-                }
-            }
-        }
-        if blocks.is_empty() {
-            return empty_panel("Nothing to show for this event.");
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_2()
-            .children(blocks.into_iter().map(|(label, text)| text_block(label, text)))
-    }
-
-    fn result_for_call(&self, call_id: &str) -> Option<&TraceEvent> {
-        self.session.as_ref()?.events.iter().find(|event| {
-            matches!(&event.kind, EventKind::ToolResult(result) if result.call_id == call_id)
-        })
-    }
-
-    fn render_raw_tab(&self, event: &TraceEvent) -> Div {
-        let raw = if event.raw.is_null() {
-            event_json(event)
-        } else {
-            event.raw.clone()
+    fn result(&self) -> Option<&ToolResult> {
+        let ix = *self.index.results.get(&self.selected_event_index()?)?;
+        let EventKind::ToolResult(result) = &self.session.as_ref()?.events[ix].kind else {
+            return None;
         };
-        let text = serde_json::to_string_pretty(&raw).unwrap_or_default();
-        let total = text.lines().count();
-        let shown = total.min(600);
-        div()
-            .p_2()
-            .flex()
-            .flex_col()
-            .font_family("monospace")
-            .text_xs()
-            .text_color(rgb(theme::TEXT))
-            .children(text.lines().take(shown).map(|line| {
-                let trimmed = line.trim_start();
-                let color = if trimmed.starts_with('}')
-                    || trimmed.starts_with(']')
-                    || trimmed.starts_with('{')
-                    || trimmed.starts_with('[')
-                {
-                    theme::MUTED
-                } else if trimmed.starts_with('"') && trimmed.contains(": ") {
-                    theme::CYAN
-                } else {
-                    theme::TEXT
+        Some(result)
+    }
+
+    fn copy_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let copied = self.copy_feedback.is_some();
+        button("copy", "Copy complete tab contents")
+            .text_color(rgb(if copied { theme::ACCENT } else { theme::MUTED }))
+            .child(
+                if copied { Icon::Check } else { Icon::Copy }
+                    .draw(15., if copied { theme::ACCENT } else { theme::MUTED }),
+            )
+            .child(if copied { "Copied" } else { "Copy" })
+            .on_click(cx.listener(|this, _, _, cx| {
+                let Some(event) = this.selected_event() else {
+                    return;
+                };
+                let text = match this.inspector_tab {
+                    InspectorTab::Diff => this
+                        .selected_change()
+                        .map(FileChange::unified_diff)
+                        .unwrap_or_default(),
+                    InspectorTab::Raw => raw_text(event),
+                    InspectorTab::Output => match &event.kind {
+                        EventKind::ToolCall(call) => {
+                            let mut input =
+                                serde_json::to_string_pretty(&call.input).unwrap_or_default();
+                            if let Some(result) = this.result() {
+                                input.push_str("\n\n");
+                                input.push_str(&result.output);
+                            }
+                            input
+                        }
+                        _ => event.body().unwrap_or_default().to_string(),
+                    },
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                this.copy_feedback = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1400))
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.copy_feedback = None;
+                        cx.notify();
+                    });
+                }));
+                cx.notify();
+            }))
+    }
+
+    fn render_diff(&self, cx: &mut Context<Self>) -> Div {
+        let Some(change) = self.selected_change() else {
+            return div();
+        };
+        let changes = self.change_count();
+        let can_split = change.before.is_some() || change.after.is_some();
+        let ext = change
+            .path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("txt");
+        let mut result = column().gap_3();
+        if changes > 1 || can_split {
+            result = result.child(
+                row()
+                    .justify_between()
+                    .when(changes > 1, |el| {
+                        el.child(
+                            button("next-file", "Show next changed file")
+                                .child(format!("File {} of {changes}", self.change_ix + 1))
+                                .child(Icon::Right.draw(14., theme::MUTED))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.change_ix = (this.change_ix + 1) % changes;
+                                    this.reset_inspector();
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .when(can_split, |el| {
+                        el.child(
+                            button("diff-mode", "Toggle split and unified diff (F)")
+                                .border_1()
+                                .border_color(rgb(theme::BORDER))
+                                .child(Icon::Split.draw(14., theme::MUTED))
+                                .child(if self.diff_split {
+                                    "Unified view"
+                                } else {
+                                    "Split view"
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_diff_mode(&ToggleDiffMode, window, cx)
+                                })),
+                        )
+                    }),
+            );
+        }
+        let body = if !can_split && change.patch.is_none() {
+            notice("Only line counts were recorded for this file.")
+        } else if can_split && self.diff_split {
+            self.split_diff(change, ext)
+        } else {
+            self.unified_diff(change, ext)
+        };
+        result.child(
+            frame()
+                .child(
+                    block_title()
+                        .child(Icon::File.draw(15., theme::MUTED))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_ellipsis_start()
+                                .child(change.path.display().to_string()),
+                        )
+                        .child(line_stats(change.additions, change.deletions)),
+                )
+                .child(body),
+        )
+    }
+
+    fn unified_diff(&self, change: &FileChange, ext: &str) -> Div {
+        let diff = change.unified_diff();
+        if diff.is_empty() {
+            return notice("No lines changed.");
+        }
+        let mut lines = diff.lines();
+        if diff.starts_with("--- ") && lines.clone().nth(1).is_some_and(|s| s.starts_with("+++ ")) {
+            lines.nth(1);
+        }
+        let total = lines.clone().count();
+        code()
+            .children(lines.take(600).map(|line| {
+                let (fg, bg) = match line.as_bytes().first() {
+                    Some(b'+') => (theme::GREEN, theme::DIFF_ADD_BG),
+                    Some(b'-') => (theme::RED, theme::DIFF_DEL_BG),
+                    Some(b' ') => (theme::MUTED, theme::PANEL_DEEP),
+                    _ => {
+                        return div()
+                            .px_2()
+                            .py_1()
+                            .text_color(rgb(theme::BLUE))
+                            .bg(rgb(theme::DIFF_HUNK))
+                            .child(line.to_string());
+                    }
                 };
                 div()
-                    .whitespace_nowrap()
-                    .text_color(rgb(color))
-                    .child(line.to_string())
+                    .flex()
+                    .px_2()
+                    .bg(rgb(bg))
+                    .child(
+                        div()
+                            .w(px(18.))
+                            .flex_none()
+                            .text_color(rgb(fg))
+                            .child(line[..1].to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.highlighter.line(&line[1..], ext)),
+                    )
             }))
-            .when(total > shown, |this| {
-                this.child(capped_notice(shown, total))
-            })
+            .when(total > 600, |el| el.child(capped_notice(total - 600)))
+    }
+
+    fn split_diff(&self, change: &FileChange, ext: &str) -> Div {
+        let rows = change.side_by_side();
+        let total = rows.len();
+        if total == 0 {
+            return notice("No lines changed.");
+        }
+        code()
+            .children(rows.into_iter().take(500).map(|line| {
+                let changed = line.tag != ChangeTag::Equal;
+                let cell = |number: String, text: &str, bg| {
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .gap_1()
+                        .pr_1()
+                        .when(changed && !number.is_empty(), |el| el.bg(rgb(bg)))
+                        .child(
+                            div()
+                                .min_w(px(25.))
+                                .text_right()
+                                .flex_none()
+                                .text_color(rgb(theme::MUTED))
+                                .child(number),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .child(self.highlighter.line(text, ext)),
+                        )
+                };
+                div()
+                    .flex()
+                    .items_stretch()
+                    .child(cell(line.old_line, &line.old, theme::DIFF_DEL_BG))
+                    .child(div().w(px(1.)).bg(rgb(theme::BORDER)))
+                    .child(cell(line.new_line, &line.new, theme::DIFF_ADD_BG))
+            }))
+            .when(total > 500, |el| el.child(capped_notice(total - 500)))
+    }
+
+    fn render_output(&self, event: &TraceEvent) -> Div {
+        match &event.kind {
+            EventKind::ToolCall(call) => {
+                let input = serde_json::to_string_pretty(&call.input).unwrap_or_default();
+                column()
+                    .gap_3()
+                    .child(self.code_block("Input", &input, true, false))
+                    .when_some(self.result(), |el, result| {
+                        el.child(self.code_block("Output", &result.output, false, result.is_error))
+                    })
+            }
+            EventKind::ToolResult(result) => {
+                self.code_block("Output", &result.output, false, result.is_error)
+            }
+            EventKind::Error { message } => self.code_block("Error", message, false, true),
+            _ => {
+                let text = event.body().unwrap_or_default();
+                let lines = text.lines().count();
+                column()
+                    .text_size(px(14.))
+                    .line_height(px(23.))
+                    .text_color(rgb(theme::TEXT_BRIGHT))
+                    .child(text.lines().take(500).collect::<Vec<_>>().join("\n"))
+                    .when(lines > 500, |el| el.child(capped_notice(lines - 500)))
+            }
+        }
+    }
+
+    fn code_block(&self, label: &'static str, text: &str, json: bool, error: bool) -> Div {
+        let total = text.lines().count();
+        let limit = if json { 600 } else { 500 };
+        frame()
+            .when(error, |el| el.border_color(rgb(theme::RED).alpha(0.6)))
+            .child(
+                block_title()
+                    .when(error, |el| {
+                        el.bg(rgb(theme::DIFF_DEL_BG))
+                            .text_color(rgb(theme::RED))
+                            .child(Icon::Alert.draw(14., theme::RED))
+                    })
+                    .child(if error { "Error" } else { label })
+                    .child(div().flex_1())
+                    .child(div().text_color(rgb(theme::MUTED)).child(if total == 1 {
+                        "1 line".into()
+                    } else {
+                        format!("{total} lines")
+                    })),
+            )
+            .child(
+                code()
+                    .py_2()
+                    .px_3()
+                    .children(text.lines().take(limit).map(|line| {
+                        let el = div().min_h(px(20.));
+                        if json {
+                            el.child(self.highlighter.line(line, "json"))
+                        } else {
+                            el.child(line.to_string())
+                        }
+                    }))
+                    .when(total == 0, |el| {
+                        el.child(div().text_color(rgb(theme::MUTED)).child("No output"))
+                    })
+                    .when(total > limit, |el| el.child(capped_notice(total - limit))),
+            )
     }
 }
 
-fn empty_panel(text: &str) -> Div {
-    div()
-        .p_4()
-        .text_sm()
-        .text_color(rgb(theme::MUTED))
-        .child(text.to_string())
-}
-
-fn capped_notice(shown: usize, total: usize) -> Div {
-    div()
-        .px_2()
-        .py_1()
-        .text_xs()
-        .text_color(rgb(theme::MUTED))
-        .child(format!("… {} more lines not rendered", total - shown))
-}
-
-fn text_block(label: String, text: String) -> Div {
-    let total = text.lines().count();
-    let shown = total.min(500);
-    div()
-        .flex()
-        .flex_col()
-        .rounded_md()
+fn frame() -> Div {
+    column()
+        .rounded_lg()
         .border_1()
         .border_color(rgb(theme::BORDER))
+        .bg(rgb(theme::PANEL_DEEP))
         .overflow_hidden()
-        .child(
-            div()
-                .px_2()
-                .py_1()
-                .bg(rgb(theme::PANEL_ALT))
-                .text_xs()
-                .text_color(rgb(theme::MUTED))
-                .child(label),
-        )
-        .child(
-            div()
-                .p_2()
-                .font_family("monospace")
-                .text_xs()
-                .text_color(rgb(theme::TEXT))
-                .children(
-                    text.lines()
-                        .take(shown)
-                        .map(|line| div().child(line.to_string())),
-                )
-                .when(total > shown, |this| {
-                    this.child(capped_notice(shown, total))
-                }),
-        )
 }
 
-fn event_json(event: &TraceEvent) -> Value {
-    serde_json::json!({
+fn block_title() -> Div {
+    row()
+        .flex_none()
+        .gap_2()
+        .h(px(34.))
+        .px_3()
+        .bg(rgb(theme::PANEL_ALT))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+}
+
+fn code() -> Div {
+    column()
+        .font_family(theme::MONO)
+        .text_size(px(12.))
+        .line_height(px(20.))
+}
+
+fn notice(text: impl Into<String>) -> Div {
+    div()
+        .p_3()
+        .text_size(px(12.))
+        .text_color(rgb(theme::MUTED))
+        .child(text.into())
+}
+
+fn capped_notice(rest: usize) -> Div {
+    notice(format!(
+        "{rest} more lines · Copy includes the complete text."
+    ))
+}
+
+fn raw_text(event: &TraceEvent) -> String {
+    if !event.raw.is_null() {
+        return serde_json::to_string_pretty(&event.raw).unwrap_or_default();
+    }
+    serde_json::to_string_pretty(&serde_json::json!({
         "id": event.id,
         "parent_id": event.parent_id,
         "timestamp_ms": event.timestamp_ms,
         "duration_ms": event.duration_ms,
         "kind": event.kind.label(),
         "title": event.title(),
-        "tokens": {
-            "input": event.usage.input,
-            "output": event.usage.output,
-            "cache_read": event.usage.cache_read,
-            "cache_write": event.usage.cache_write,
-            "reasoning": event.usage.reasoning,
-        },
+        "tokens": event.usage,
         "model": event.model,
         "cost_usd": event.cost_usd,
-    })
+    }))
+    .unwrap_or_default()
 }

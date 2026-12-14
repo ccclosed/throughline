@@ -1,6 +1,6 @@
 //! Syntax highlighting for diffs and code blocks via syntect.
 
-use gpui::{Rgba, rgba};
+use gpui::{HighlightStyle, StyledText, rgba};
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{Theme, ThemeSet};
 use syntect::parsing::SyntaxSet;
@@ -25,33 +25,34 @@ impl Highlighter {
         Self { syntaxes, theme }
     }
 
-    /// Highlights one line, returning colored text runs. Unknown extensions
-    /// fall back to plain text; errors fall back to the default foreground.
-    pub fn spans(&self, line: &str, extension: &str) -> Vec<(String, Rgba)> {
-        if line.is_empty() {
-            return Vec::new();
+    /// Keep each line as a single text element so it wraps as one unit.
+    pub fn line(&self, line: &str, extension: &str) -> StyledText {
+        let text = StyledText::new(line.to_owned());
+        if line.is_empty() || line.len() > 4096 {
+            return text;
         }
         let syntax = self
             .syntaxes
             .find_syntax_by_extension(extension)
             .unwrap_or_else(|| self.syntaxes.find_syntax_plain_text());
         let mut highlighter = HighlightLines::new(syntax, &self.theme);
-        match highlighter.highlight_line(line, &self.syntaxes) {
-            Ok(runs) => runs
-                .into_iter()
-                .filter(|(_, text)| !text.is_empty())
-                .map(|(style, text)| {
-                    let color = style.foreground;
-                    let alpha = if color.a == 0 { 255 } else { color.a };
-                    let packed = ((color.r as u32) << 24)
-                        | ((color.g as u32) << 16)
-                        | ((color.b as u32) << 8)
-                        | alpha as u32;
-                    (text.to_string(), rgba(packed))
-                })
-                .collect(),
-            Err(_) => vec![(line.to_string(), rgba(0xabb2bfff))],
-        }
+        let Ok(runs) = highlighter.highlight_line(line, &self.syntaxes) else {
+            return text;
+        };
+        let mut offset = 0;
+        text.with_highlights(runs.into_iter().map(|(style, span)| {
+            let start = offset;
+            offset += span.len();
+            let c = style.foreground;
+            let color = rgba(u32::from_be_bytes([c.r, c.g, c.b, 255]));
+            (
+                start..offset,
+                HighlightStyle {
+                    color: Some(color.into()),
+                    ..Default::default()
+                },
+            )
+        }))
     }
 }
 
