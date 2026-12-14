@@ -1,6 +1,6 @@
 [package]
 name = "throughline"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A blazing-fast native Agent Trace Viewer for Claude Code, OpenCode and Codex CLI session logs"
 license = "MIT"
