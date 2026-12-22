@@ -9,7 +9,7 @@ use throughline::parsers::TraceSource;
     name = "throughline",
     version,
     about = "Native Agent Trace Viewer for Claude Code, OpenCode and Codex CLI sessions",
-    long_about = "Inspect an agent session trace in a native GPUI window, or dump it to the terminal with --headless."
+    long_about = "Inspect an agent session trace in a native GPUI window, print it with --headless, or serve it over MCP with --mcp."
 )]
 struct Cli {
     /// Session file, log directory, or OpenCode database to inspect
@@ -17,6 +17,9 @@ struct Cli {
     /// Session id or slug when the store contains many sessions
     #[arg(long, value_name = "ID")]
     session: Option<String>,
+    /// Serve a read-only snapshot of the selected session over MCP on stdin/stdout
+    #[arg(long, requires = "path", conflicts_with_all = ["headless", "json", "markdown", "follow"])]
+    mcp: bool,
     /// Print the trace to stdout instead of opening the window
     #[arg(long)]
     headless: bool,
@@ -41,6 +44,9 @@ fn main() -> anyhow::Result<()> {
     let mut source = TraceSource::new(path);
     source.session_id = cli.session;
 
+    if cli.mcp {
+        return throughline::mcp::serve(&source);
+    }
     if cli.follow {
         return headless::follow(&source, cli.json);
     }

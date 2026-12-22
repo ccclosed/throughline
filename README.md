@@ -52,6 +52,7 @@ recording shows the headless output of the same binary.)
 - **Report export.** `--headless` prints a terminal summary, `--json` a machine-readable
   dump, and `--markdown` a self-contained report (summary table, timeline, tool usage and
   file diffs) ready to paste into an issue or PR.
+- **MCP server.** Give an LLM read-only access to a selected trace over stdio with `--mcp`.
 - **Keyboard-first.** Vim-style navigation, filters and inspector tabs, with full mouse support.
 
 ## Exploring a trace
@@ -154,6 +155,43 @@ throughline session.jsonl --follow
 throughline ~/.claude/projects/my-project/
 ```
 
+## MCP server for LLMs
+
+Configure your MCP client to launch `throughline --mcp /absolute/path/to/session.jsonl`.
+For clients that use `mcpServers`, replace both paths in this example:
+
+```json
+{
+  "mcpServers": {
+    "throughline": {
+      "command": "/absolute/path/to/throughline",
+      "args": ["--mcp", "/absolute/path/to/session.jsonl"]
+    }
+  }
+}
+```
+
+Any [supported input](#supported-inputs) works. For an OpenCode database, use
+`["--mcp", "/path/to/opencode.db", "--session", "ses_…"]` to select a session.
+The server loads one snapshot at startup. Restart it to see newer events. The client
+communicates over stdin/stdout; there is no listening port.
+
+| Tool | What it returns |
+| --- | --- |
+| `session_summary` | Session identity, timing, token usage, cost and counts |
+| `list_events` | Timeline entries; filter with `query` (case-insensitive) or `errors_only` |
+| `get_event` | Event text, tool arguments or output for an `index` from `list_events` |
+| `list_file_changes` | Recorded paths, additions and deletions |
+| `get_file_diff` | Unified diff for an `index` from `list_file_changes` |
+
+Lists accept `limit` (default 25, maximum 100). Details return up to 8,192 characters.
+For either, pass `next_offset` back as `offset` with the same arguments until it is `null`.
+Indices and offsets start at zero.
+
+Only share traces you trust the client and model provider to see. Prompts, tool output
+and diffs may include secrets or untrusted instructions. The tools read from the snapshot;
+they cannot switch sources, open logged paths or run recorded commands.
+
 ## Keyboard shortcuts
 
 | Key | Action |
@@ -181,6 +219,7 @@ row to select it and click it again to expand it.
 
 ```
 src/
+  mcp.rs          read-only MCP tools and stdio transport
   model/          normalized trace model
     session.rs      Session, token/cost totals, tree helpers
     event.rs        TraceEvent, EventKind, ToolCall/ToolResult, ToolKind
@@ -218,7 +257,8 @@ cargo test
 The suite covers the model, all three parsers (including a real SQLite schema), format
 detection, diff generation and the file watcher. Example logs live in `tests/fixtures/` -
 `claude_code.jsonl`, `codex.jsonl` and `opencode_export.json` - and are exercised end-to-end
-by `tests/parser_tests.rs`.
+by `tests/parser_tests.rs`. `tests/mcp_tests.rs` launches the binary and exercises the
+MCP handshake, tool discovery and tool calls over stdio.
 
 ## Limitations
 

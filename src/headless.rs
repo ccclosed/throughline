@@ -3,7 +3,7 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use crate::model::{EventKind, Session, TraceEvent};
+use crate::model::{EventKind, FileChange, Session, TraceEvent};
 use crate::parsers::common::{format_duration, format_timestamp_utc};
 use crate::parsers::{ParserRegistry, TraceSource};
 use crate::watcher::{LoadUpdate, SessionStream};
@@ -121,6 +121,13 @@ fn print_event(index: usize, event: &TraceEvent, depth: usize, start: i64) {
 }
 
 pub fn session_json(session: &Session) -> Value {
+    let mut report = summary_json(session);
+    report["events"] = session.events.iter().map(event_json).collect();
+    report["file_changes"] = session.file_changes.iter().map(change_json).collect();
+    report
+}
+
+pub(crate) fn summary_json(session: &Session) -> Value {
     json!({
         "id": session.id,
         "title": session.title,
@@ -143,19 +150,25 @@ pub fn session_json(session: &Session) -> Value {
         "steps": session.step_count(),
         "errors": session.error_count(),
         "subagents": session.subagent_count(),
-        "events": session.events.iter().map(|e| json!({
-            "id": e.id,
-            "parent_id": e.parent_id,
-            "kind": e.kind.label(),
-            "title": e.title(),
-            "tokens": e.usage.total(),
-            "timestamp_ms": e.timestamp_ms,
-        })).collect::<Vec<_>>(),
-        "file_changes": session.file_changes.iter().map(|c| json!({
-            "path": c.path.display().to_string(),
-            "additions": c.additions,
-            "deletions": c.deletions,
-        })).collect::<Vec<_>>(),
+    })
+}
+
+pub(crate) fn event_json(event: &TraceEvent) -> Value {
+    json!({
+        "id": event.id,
+        "parent_id": event.parent_id,
+        "kind": event.kind.label(),
+        "title": event.title(),
+        "tokens": event.usage.total(),
+        "timestamp_ms": event.timestamp_ms,
+    })
+}
+
+pub(crate) fn change_json(change: &FileChange) -> Value {
+    json!({
+        "path": change.path.display().to_string(),
+        "additions": change.additions,
+        "deletions": change.deletions,
     })
 }
 

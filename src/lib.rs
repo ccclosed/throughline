@@ -4,6 +4,7 @@
 //! platforms; everything else is portable and unit-tested.
 
 pub mod headless;
+pub mod mcp;
 pub mod model;
 pub mod parsers;
 pub mod watcher;
